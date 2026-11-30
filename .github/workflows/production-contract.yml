@@ -28,13 +28,35 @@ jobs:
         env:
           GUARANI_TOKEN: ${{ secrets.GUARANI_TOKEN }}
         run: test -n "$GUARANI_TOKEN"
-      - name: Run released Action v1.0.2 against the public API
-        id: verify
-        uses: guarani-llc/guarani-verify-action@60f27d8491efb308eaedd5ab67f4049110659363 # v1.0.2
+      - name: Attempt a release gate with the CI fixture
+        id: release_gate
+        continue-on-error: true
+        uses: ./
         with:
           token: ${{ secrets.GUARANI_TOKEN }}
           repo: ${{ github.repository }}
           ref: ${{ github.sha }}
+          profile: pull-request
+          api_url: https://api.guarani-llc.com/v1
+      - name: Require the fixture to fail without release outputs
+        env:
+          OUTCOME: ${{ steps.release_gate.outcome }}
+          VERIFICATION_ID: ${{ steps.release_gate.outputs.id }}
+          VERDICT: ${{ steps.release_gate.outputs.verdict }}
+          FINDINGS_COUNT: ${{ steps.release_gate.outputs.findings_count }}
+        run: |
+          test "$OUTCOME" = failure
+          test -z "$VERIFICATION_ID"
+          test -z "$VERDICT"
+          test -z "$FINDINGS_COUNT"
+      - name: Check the connection to the public API
+        id: verify
+        uses: ./
+        with:
+          token: ${{ secrets.GUARANI_TOKEN }}
+          repo: ${{ github.repository }}
+          ref: ${{ github.sha }}
+          mode: contract
           profile: pull-request
           api_url: https://api.guarani-llc.com/v1
       - name: Validate stored result and CI fixture disclosure
@@ -49,8 +71,8 @@ jobs:
           import { appendFileSync } from 'node:fs';
           const id = process.env.VERIFICATION_ID;
           assert.match(id || '', /^ver_[0-9A-Z]{12}$/);
-          assert.equal(process.env.VERDICT, 'CLEARED');
-          assert.equal(process.env.FINDINGS_COUNT, '0');
+          assert.equal(process.env.VERDICT, '');
+          assert.equal(process.env.FINDINGS_COUNT, '');
           const response = await fetch(`https://api.guarani-llc.com/v1/verifications/${id}`, {
             headers: { Authorization: `Bearer ${process.env.GUARANI_TOKEN}`, Accept: 'application/json' },
             redirect: 'error', signal: AbortSignal.timeout(30000),

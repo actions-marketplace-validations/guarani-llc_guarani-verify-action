@@ -8,6 +8,10 @@ inputs:
   token:
     description: 'Workspace access token (GUARANI_TOKEN) issued to your Guarani AI workspace.'
     required: true
+  mode:
+    description: 'release requires confirmed repository analysis. contract checks connectivity and returns only the run ID.'
+    required: false
+    default: 'release'
   profile:
     description: 'Profile defined in guarani.yml, for example pull-request or release.'
     required: false
@@ -33,10 +37,10 @@ outputs:
     description: 'Verification run ID, for example ver_01JB7Q4M2XK8.'
     value: ${{ steps.verify.outputs.id }}
   verdict:
-    description: 'Final release verdict returned by policy rules: CLEARED or HOLD.'
+    description: 'Policy verdict for a confirmed repository analysis: CLEARED or HOLD. Empty in contract mode.'
     value: ${{ steps.verify.outputs.verdict }}
   findings_count:
-    description: 'Number of findings returned by the verification run.'
+    description: 'Number of findings for a confirmed repository analysis. Empty in contract mode.'
     value: ${{ steps.verify.outputs.findings_count }}
 runs:
   using: 'composite'
@@ -46,6 +50,7 @@ runs:
       shell: bash
       env:
         GUARANI_TOKEN: ${{ inputs.token }}
+        INPUT_MODE: ${{ inputs.mode }}
         INPUT_PROFILE: ${{ inputs.profile }}
         INPUT_REPO: ${{ inputs.repo }}
         INPUT_REF: ${{ inputs.ref }}

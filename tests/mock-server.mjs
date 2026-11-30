@@ -20,7 +20,7 @@ const server = createServer(async (req, res) => {
     return;
   }
   if (req.method === 'GET' && req.url === `/v1/verifications/${id}`) {
-    res.end(JSON.stringify({ id, status: 'completed', verdict: 'CLEARED', findings: [] }));
+    res.end(JSON.stringify({ id, status: 'completed', verdict: 'CLEARED', execution_mode: 'ci_contract_fixture', analysis_performed: false, findings: [] }));
     return;
   }
   res.writeHead(404).end('{}');
