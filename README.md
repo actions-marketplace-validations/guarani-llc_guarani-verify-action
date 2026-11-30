@@ -10,7 +10,7 @@ Guarani Verify applies versioned policy rules to verification findings and retur
 ## Official interfaces and status
 
 - [Guarani AI website](https://guarani-llc.com/en/) and [documentation](https://guarani-llc.com/en/docs)
-- [Guarani Verify on GitHub Marketplace, v1.0.2](https://github.com/marketplace/actions/guarani-verify-ai-security-pr-review)
+- [Guarani Verify on GitHub Marketplace](https://github.com/marketplace/actions/guarani-verify-ai-security-pr-review)
 - [OpenSSF Best Practices Passing](https://www.bestpractices.dev/en/projects/16112)
 - [npm CLI: @guarani-ai/cli](https://www.npmjs.com/package/@guarani-ai/cli)
 - [npm SDK: @guarani-ai/sdk](https://www.npmjs.com/package/@guarani-ai/sdk)
@@ -22,7 +22,7 @@ The organization's CI token exercises a transport fixture on the public API. Its
 
 ## GitHub Action
 
-The behavior described here applies to this revision. Marketplace v1.0.2 predates the analysis check. For a required release check, pin a reviewed commit that contains the check. The example below runs a copy of this action from the pull request's trusted base, once that base contains the fix. The action submits the pull request ref for analysis. In another repository, use the full action reference pinned to the reviewed commit.
+Version 1.0.3 introduces the release evidence check. The example uses the version tag. For a protected release workflow, pin the full reviewed commit SHA for that version.
 
 Store the provisioned token as the `GUARANI_TOKEN` repository secret and define the selected profile in `guarani.yml`.
 
@@ -37,11 +37,7 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          persist-credentials: false
-      - uses: ./
+      - uses: guarani-llc/guarani-verify-action@v1.0.3
         with:
           token: ${{ secrets.GUARANI_TOKEN }}
           profile: pull-request

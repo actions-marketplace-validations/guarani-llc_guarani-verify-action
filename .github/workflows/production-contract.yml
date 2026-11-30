@@ -28,6 +28,27 @@ jobs:
         env:
           GUARANI_TOKEN: ${{ secrets.GUARANI_TOKEN }}
         run: test -n "$GUARANI_TOKEN"
+      - name: Attempt a release gate with the CI fixture
+        id: release_gate
+        continue-on-error: true
+        uses: ./
+        with:
+          token: ${{ secrets.GUARANI_TOKEN }}
+          repo: ${{ github.repository }}
+          ref: ${{ github.sha }}
+          profile: pull-request
+          api_url: https://api.guarani-llc.com/v1
+      - name: Require the fixture to fail without release outputs
+        env:
+          OUTCOME: ${{ steps.release_gate.outcome }}
+          VERIFICATION_ID: ${{ steps.release_gate.outputs.id }}
+          VERDICT: ${{ steps.release_gate.outputs.verdict }}
+          FINDINGS_COUNT: ${{ steps.release_gate.outputs.findings_count }}
+        run: |
+          test "$OUTCOME" = failure
+          test -z "$VERIFICATION_ID"
+          test -z "$VERDICT"
+          test -z "$FINDINGS_COUNT"
       - name: Check the connection to the public API
         id: verify
         uses: ./
