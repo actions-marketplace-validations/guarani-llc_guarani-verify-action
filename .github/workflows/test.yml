@@ -11,8 +11,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Test validation and error paths
-        run: node --test tests/verify.test.mjs
+      - name: Test with the published CLI and a local API
+        run: |
+          npm install --prefix "$RUNNER_TEMP/guarani-client" --no-save --package-lock=false --ignore-scripts @guarani-ai/cli@0.1.0-beta.1
+          GUARANI_TEST_CLI="$RUNNER_TEMP/guarani-client/node_modules/.bin/guarani" node --test tests/verify.test.mjs
       - name: Start sample API
         shell: bash
         run: |
@@ -31,11 +33,12 @@ jobs:
           done
           cat "$RUNNER_TEMP/guarani-mock.log" >&2
           exit 1
-      - name: Exercise the composite action against the sample API
+      - name: Exercise the composite action's connection check against the sample API
         id: verify
         uses: ./
         with:
           token: synthetic-test-token
+          mode: contract
           profile: pull-request
           api_url: http://127.0.0.1:18781/v1
       - name: Verify action outputs
@@ -47,8 +50,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$RUN_ID" = 'ver_01JB7Q4M2XK8'
-          test "$VERDICT" = 'CLEARED'
-          test "$FINDINGS_COUNT" = '0'
+          test -z "$VERDICT"
+          test -z "$FINDINGS_COUNT"
       - name: Stop sample API
         if: always()
         shell: bash

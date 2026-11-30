@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
-import { mkdtemp, readFile, writeFile, chmod, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, chmod, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -43,7 +43,7 @@ test('REST submits the expected payload and emits escaped annotations and HOLD o
     const chunks = []; for await (const chunk of req) chunks.push(chunk);
     requests.push({ method: req.method, url: req.url, headers: req.headers, body: Buffer.concat(chunks).toString() });
     res.setHeader('content-type', 'application/json');
-    res.end(JSON.stringify(req.method === 'POST' ? { id: fixtureId } : { id: fixtureId, status: 'completed', verdict: 'HOLD', decided_by: ['fnd_123456'], findings: [finding], ...input }));
+    res.end(JSON.stringify(req.method === 'POST' ? { id: fixtureId } : { id: fixtureId, status: 'completed', verdict: 'HOLD', analysis_performed: true, decided_by: ['fnd_123456'], findings: [finding], ...input }));
   }, async (url) => {
     const result = await run({ INPUT_API_URL: url });
     assert.equal(result.exit, 1);
@@ -59,7 +59,7 @@ test('REST submits the expected payload and emits escaped annotations and HOLD o
 });
 
 test('REST CLEARED produces zero exit and outputs', async () => {
-  await server((req, res) => res.end(JSON.stringify(req.method === 'POST' ? { id: fixtureId } : { id: fixtureId, status: 'completed', verdict: 'CLEARED', findings: [] })), async (url) => {
+  await server((req, res) => res.end(JSON.stringify(req.method === 'POST' ? { id: fixtureId } : { id: fixtureId, status: 'completed', verdict: 'CLEARED', analysis_performed: true, findings: [] })), async (url) => {
     const result = await run({ INPUT_API_URL: url });
     assert.equal(result.exit, 0);
     assert.equal(result.output, `id=${fixtureId}\nverdict=CLEARED\nfindings_count=0\n`);
@@ -85,12 +85,12 @@ test('CLI receives the selected ref and base URL, and its exit must match its ve
   const argsFile = join(temp, 'args');
   const executable = join(temp, 'guarani');
   try {
-    await writeFile(executable, `#!/bin/sh\nif [ "$1" = "--help" ]; then exit 0; fi\nprintf '%s\\n' "$@" > "$ARGS_FILE"\n[ "$GUARANI_BASE_URL" = "http://127.0.0.1:1/v1" ] || exit 9\nprintf '%s\\n' '{"id":"${fixtureId}","verdict":"CLEARED","findings":[]}'\nexit 0\n`);
+    await writeFile(executable, `#!/bin/sh\nif [ "$1" = "--help" ]; then exit 0; fi\nprintf '%s\\n' "$@" > "$ARGS_FILE"\n[ "$GUARANI_BASE_URL" = "http://127.0.0.1:1/v1" ] || exit 9\nprintf '%s\\n' '{"id":"${fixtureId}","verdict":"CLEARED","analysis_performed":true,"execution_mode":"repository_analysis","findings":[]}'\nexit 0\n`);
     await chmod(executable, 0o755);
     const result = await run({ ARGS_FILE: argsFile }, temp);
     assert.equal(result.exit, 0); assert.match(result.output, /verdict=CLEARED/);
     assert.deepEqual((await readFile(argsFile, 'utf8')).trim().split('\n'), ['verify', '--repo', input.repo, '--ref', input.ref, '--profile', input.profile, '--json']);
-    await writeFile(executable, `#!/bin/sh\n[ "$1" = "--help" ] && exit 0\nprintf '%s\\n' '{"id":"${fixtureId}","verdict":"CLEARED","findings":[]}'\nexit 1\n`);
+    await writeFile(executable, `#!/bin/sh\n[ "$1" = "--help" ] && exit 0\nprintf '%s\\n' '{"id":"${fixtureId}","verdict":"CLEARED","analysis_performed":true,"execution_mode":"repository_analysis","findings":[]}'\nexit 1\n`);
     const mismatch = await run({}, temp);
     assert.equal(mismatch.exit, 1); assert.equal(mismatch.output, '');
   } finally { await rm(temp, { recursive: true, force: true }); }
@@ -104,7 +104,7 @@ test('REST retries a transient POST with the same idempotency key', async () => 
       if (keys.length === 1) { res.statusCode = 503; res.setHeader('retry-after', '0'); return res.end(); }
       return res.end(JSON.stringify({ id: fixtureId }));
     }
-    res.end(JSON.stringify({ id: fixtureId, status: 'completed', verdict: 'CLEARED', findings: [] }));
+    res.end(JSON.stringify({ id: fixtureId, status: 'completed', verdict: 'CLEARED', analysis_performed: true, findings: [] }));
   }, async (url) => {
     const result = await run({ INPUT_API_URL: url });
     assert.equal(result.exit, 0);
@@ -117,7 +117,7 @@ test('CLI JSON accepts the reference format without status and rejects unfinishe
   const executable = join(temp, 'guarani');
   try {
     for (const status of [undefined, 'completed', 'running', 'failed']) {
-      const json = JSON.stringify({ id: fixtureId, verdict: 'CLEARED', findings: [], ...(status === undefined ? {} : { status }) });
+      const json = JSON.stringify({ id: fixtureId, verdict: 'CLEARED', analysis_performed: true, execution_mode: 'repository_analysis', findings: [], ...(status === undefined ? {} : { status }) });
       await writeFile(executable, `#!/bin/sh\n[ "$1" = "--help" ] && exit 0\nprintf '%s\n' '${json}'\n`);
       await chmod(executable, 0o755);
       const result = await run({}, temp);
@@ -167,7 +167,7 @@ fs.appendFileSync(process.env.CLI_ENV_LOG, JSON.stringify({
   reject: process.env.NODE_TLS_REJECT_UNAUTHORIZED, title: process.title,
   min: tls.DEFAULT_MIN_VERSION, ciphers: tls.DEFAULT_CIPHERS
 }) + '\\n');
-if (process.argv[2] !== '--help') console.log('${JSON.stringify({ id: fixtureId, verdict: 'CLEARED', findings: [] })}');
+if (process.argv[2] !== '--help') console.log('${JSON.stringify({ id: fixtureId, verdict: 'CLEARED', analysis_performed: true, execution_mode: 'repository_analysis', findings: [] })}');
 `);
     await chmod(executable, 0o755);
     const result = await run({ CLI_ENV_LOG: log,
@@ -217,7 +217,7 @@ test('HTTPS verifies trust, hostname, minimum protocol and key size before sendi
       }, (req, res) => {
         contacted++;
         assert.equal(req.headers.authorization, 'Bearer synthetic-token');
-        res.end(JSON.stringify(req.method === 'POST' ? { id: fixtureId } : { id: fixtureId, status: 'completed', verdict: 'CLEARED', findings: [] }));
+        res.end(JSON.stringify(req.method === 'POST' ? { id: fixtureId } : { id: fixtureId, status: 'completed', verdict: 'CLEARED', analysis_performed: true, findings: [] }));
       });
       await new Promise((resolve) => s.listen(0, '127.0.0.1', resolve));
       try {
@@ -245,4 +245,135 @@ test('REST rejects oversized bodies and does not retry non-transient status code
     assert.equal(requests, 1);
     assert.match(result.stderr, /HTTP 401/);
   });
+});
+
+const unanalysed = [
+  { analysis_performed: false, execution_mode: 'ci_contract_fixture' },
+  {},
+  { analysis_performed: false },
+  { analysis_performed: null },
+  { analysis_performed: 'true' },
+  { analysis_performed: true, execution_mode: 'simulation' },
+  { analysis_performed: true, execution_mode: 'ci_contract_fixture' },
+  { analysis_performed: true, execution_mode: 'dry-run' },
+  { analysis_performed: true, execution_mode: 'ci-contract' },
+  { analysis_performed: true, execution_mode: [] },
+];
+const completed = { ...input, id: fixtureId, status: 'completed', verdict: 'CLEARED', findings: [] };
+
+test('REST withholds release outputs for synthetic, missing, or malformed evidence', async () => {
+  for (const fields of unanalysed) {
+    await server((req, res) => res.end(JSON.stringify(req.method === 'POST' ? { id: fixtureId } : { ...completed, ...fields })), async (url) => {
+      const result = await run({ INPUT_API_URL: url });
+      assert.equal(result.exit, 1, JSON.stringify(fields));
+      assert.equal(result.output, '');
+      assert.doesNotMatch(result.stdout, /CLEARED/);
+    });
+  }
+});
+
+test('a simulation identified at creation cannot be promoted by the final response', async () => {
+  await server((req, res) => res.end(JSON.stringify(req.method === 'POST'
+    ? { ...completed, execution_mode: 'ci_contract_fixture', analysis_performed: false }
+    : { ...completed, analysis_performed: true })), async (url) => {
+    const result = await run({ INPUT_API_URL: url });
+    assert.equal(result.exit, 1);
+    assert.equal(result.output, '');
+  });
+});
+
+test('explicit contract mode returns only the ID for a valid response', async () => {
+  const fixture = { ...completed, ...unanalysed[0] };
+  await server((req, res) => res.end(JSON.stringify(fixture)), async (url) => {
+    const result = await run({ INPUT_API_URL: url, INPUT_MODE: 'contract' });
+    assert.equal(result.exit, 0);
+    assert.equal(result.output, `id=${fixtureId}\n`);
+    assert.match(result.stdout, /connection contract passed/);
+    assert.doesNotMatch(result.stdout, /CLEARED|::notice/);
+  });
+  await server((req, res) => res.end(JSON.stringify({ ...fixture, findings: null })), async (url) => {
+    const result = await run({ INPUT_API_URL: url, INPUT_MODE: 'contract' });
+    assert.equal(result.exit, 1);
+    assert.equal(result.output, '');
+  });
+  const invalidMode = await run({ INPUT_MODE: 'contrat' });
+  assert.equal(invalidMode.exit, 1);
+  assert.match(invalidMode.stderr, /Mode must be release or contract/);
+});
+
+test('legacy CLI retrieves the original run for missing evidence and rejects inconsistencies', async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'guarani-legacy-cli-'));
+  try {
+    const executable = join(temp, 'guarani');
+    await writeFile(executable, `#!${process.execPath}
+if (process.argv[2] !== '--help') console.log(JSON.stringify(${JSON.stringify(completed)}));
+`);
+    await chmod(executable, 0o755);
+    const responses = [
+      { fields: { analysis_performed: true }, ok: true },
+      ...unanalysed.map((fields) => ({ fields, ok: false })),
+      { fields: { analysis_performed: true, verdict: 'HOLD' }, ok: false },
+      { fields: { analysis_performed: true, id: 'ver_000000000001' }, ok: false },
+      { fields: { analysis_performed: true, ref: 'other' }, ok: false },
+    ];
+    for (const { fields, ok } of responses) {
+      const requests = [];
+      await server((req, res) => {
+        requests.push([req.method, req.url]);
+        res.end(JSON.stringify({ ...completed, ...fields }));
+      }, async (url) => {
+        const result = await run({ INPUT_API_URL: url }, temp);
+        assert.deepEqual(requests, [['GET', `/v1/verifications/${fixtureId}`]]);
+        assert.equal(result.exit, ok ? 0 : 1, JSON.stringify(fields));
+        if (ok) assert.match(result.output, /verdict=CLEARED/);
+        else assert.equal(result.output, '');
+      });
+    }
+    // A client that retains the flag but drops the simulation marker must not promote a fixture.
+    await writeFile(executable, `#!${process.execPath}
+if (process.argv[2] !== '--help') console.log(JSON.stringify(${JSON.stringify({ ...completed, analysis_performed: true })}));
+`);
+    await server((req, res) => res.end(JSON.stringify({ ...completed, analysis_performed: true, execution_mode: 'simulation' })), async (url) => {
+      const result = await run({ INPUT_API_URL: url }, temp);
+      assert.equal(result.exit, 1);
+      assert.equal(result.output, '');
+      assert.match(result.stderr, /test or simulation/);
+    });
+  } finally { await rm(temp, { recursive: true, force: true }); }
+});
+
+test('published CLI or SDK-backed CLI exercises both modes against the selected loopback API', {
+  skip: !process.env.GUARANI_TEST_CLI,
+}, async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'guarani-published-cli-'));
+  try {
+    await symlink(process.execPath, join(temp, 'node'));
+    await symlink(resolve(process.env.GUARANI_TEST_CLI), join(temp, 'guarani'));
+    const cases = [
+      { fields: unanalysed[0], mode: 'release', exit: 1, output: '' },
+      { fields: {}, mode: 'release', exit: 1, output: '' },
+      { fields: { analysis_performed: true, execution_mode: 'simulation' }, mode: 'release', exit: 1, output: '' },
+      { fields: { analysis_performed: true }, mode: 'release', exit: 0, output: `id=${fixtureId}\nverdict=CLEARED\nfindings_count=0\n` },
+      { fields: { analysis_performed: true, verdict: 'HOLD' }, mode: 'release', exit: 1, output: `id=${fixtureId}\nverdict=HOLD\nfindings_count=0\n` },
+      { fields: unanalysed[0], mode: 'contract', exit: 0, output: `id=${fixtureId}\n` },
+    ];
+    for (const { fields, mode, exit, output } of cases) {
+      const calls = [];
+      await server(async (req, res) => {
+        calls.push([req.method, req.url]);
+        if (req.method === 'POST') {
+          const chunks = [];
+          for await (const chunk of req) chunks.push(chunk);
+          assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString()), input);
+        }
+        res.end(JSON.stringify({ ...completed, ...fields }));
+      }, async (url) => {
+        // The published clients prioritize this inherited variable over GUARANI_BASE_URL.
+        const result = await run({ INPUT_API_URL: url, INPUT_MODE: mode, GUARANI_API_URL: 'http://127.0.0.1:1/v1' }, temp);
+        assert.deepEqual(calls[0], ['POST', '/v1/verifications']);
+        assert.equal(result.exit, exit, result.stderr);
+        assert.equal(result.output, output, JSON.stringify(fields));
+      });
+    }
+  } finally { await rm(temp, { recursive: true, force: true }); }
 });
