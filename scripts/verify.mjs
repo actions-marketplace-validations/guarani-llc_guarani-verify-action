@@ -41,8 +41,10 @@ function validateInputs() {
   const profile = required('INPUT_PROFILE');
   const report = required('INPUT_REPORT');
   if (!['github', 'gitlab', 'markdown'].includes(report)) fail('Report must be github, gitlab or markdown.');
+  const mode = env.INPUT_MODE ?? 'release';
+  if (!['release', 'contract'].includes(mode)) fail('Mode must be release or contract.');
   const url = apiBase(required('INPUT_API_URL'));
-  return { token, repo, ref, profile, report, url };
+  return { token, repo, ref, profile, report, url, mode };
 }
 
 function validateResult(result, input, id) {
@@ -54,6 +56,25 @@ function validateResult(result, input, id) {
   if (!['CLEARED', 'HOLD'].includes(result.verdict) || !Array.isArray(result.findings)) fail('Completed verification is missing a valid verdict or findings.');
   if (result.findings.some((f) => !isRecord(f))) fail('Verification contains invalid findings.');
   return result;
+}
+
+function checkExecutionMode(result) {
+  if (result.execution_mode === undefined) return;
+  const mode = result.execution_mode;
+  if (typeof mode !== 'string' || !mode.trim()) fail('Verification has an invalid execution mode.');
+  const label = mode.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (/fixture|simulat|synthetic|mock|dry_?run/.test(label) ||
+      /(^|_)(test|testing|sample|demo|stub|noop)($|_)/.test(label) ||
+      ['contract', 'ci_contract', 'contract_only', 'transport', 'transport_contract', 'transport_only'].includes(label)) {
+    fail('The verification is a test or simulation. No release verdict was issued.');
+  }
+}
+
+function requireAnalysis(result) {
+  checkExecutionMode(result);
+  if (result.analysis_performed !== true) {
+    fail('The service did not confirm repository analysis. No release verdict was issued.');
+  }
 }
 
 function secureCliEnv() {
@@ -90,22 +111,31 @@ function cliAvailable(childEnv) {
   return !probe.error || probe.error.code !== 'ENOENT';
 }
 
-function runCli(input, childEnv) {
-  // The reference CLI prioritizes --report over --json, so --report would hide
-  // the full result, including its id and findings. Request JSON once instead.
+async function runCli(input, childEnv) {
+  // Request the JSON result so older clients and the published CLI both return the run ID.
   const p = spawnSync('guarani', ['verify', '--repo', input.repo, '--ref', input.ref, '--profile', input.profile, '--json'], {
     encoding: 'utf8', maxBuffer: MAX_RESPONSE, timeout: POLL_TIMEOUT + 30_000, windowsHide: true,
-    env: { ...childEnv, GUARANI_TOKEN: input.token, GUARANI_BASE_URL: input.url },
+    env: { ...childEnv, GUARANI_TOKEN: input.token, GUARANI_API_URL: input.url, GUARANI_BASE_URL: input.url },
   });
   if (p.error || ![0, 1].includes(p.status)) fail('Guarani CLI failed to complete the verification.');
   let result;
   try { result = JSON.parse(p.stdout); } catch { fail('Guarani CLI did not return a valid JSON verification.'); }
   validateResult(result, input);
-  // The reference CLI JSON has no status, but a status supplied by another CLI
-  // must represent a completed verification.
+  // Older clients omit status from their final output.
   if (result.status !== undefined && result.status !== 'completed') fail('Guarani CLI returned a verification that is not completed.');
   if (p.status !== (result.verdict === 'CLEARED' ? 0 : 1)) fail('Guarani CLI exit code does not match its verdict.');
-  return result;
+  if (input.mode === 'release') {
+    if (result.analysis_performed === undefined) checkExecutionMode(result);
+    else {
+      requireAnalysis(result);
+      if (result.execution_mode !== undefined) return result;
+    }
+  }
+  // Older clients can omit analysis_performed or execution_mode. Retrieve the
+  // original run once through the API to recover its authoritative metadata.
+  const stored = await waitForResult(input, result.id);
+  if (stored.verdict !== result.verdict) fail('CLI and API verification verdicts disagree.');
+  return stored;
 }
 
 async function responseJson(response) {
@@ -170,13 +200,22 @@ async function runRest(input) {
   });
   if (!isRecord(created) || typeof created.id !== 'string' || !/^ver_[0-9A-Z]{12}$/.test(created.id)) fail('API returned an invalid run ID.');
   for (const key of ['repo', 'ref', 'profile']) if (created[key] !== undefined && created[key] !== input[key]) fail(`Created verification has a mismatched ${key}.`);
+  if (input.mode === 'release') {
+    if (created.status === 'completed' && created.analysis_performed !== undefined) requireAnalysis(created);
+    else checkExecutionMode(created);
+  }
+  return waitForResult(input, created.id);
+}
+
+async function waitForResult(input, id) {
   const deadline = performance.now() + POLL_TIMEOUT;
   let wait = 1000;
   while (performance.now() < deadline) {
-    const result = await request(input, `/verifications/${created.id}`);
-    if (!isRecord(result) || result.id !== created.id) fail('API returned a mismatched run ID.');
+    const result = await request(input, `/verifications/${id}`);
+    if (!isRecord(result) || result.id !== id) fail('API returned a mismatched run ID.');
     for (const key of ['repo', 'ref', 'profile']) if (result[key] !== undefined && result[key] !== input[key]) fail(`Verification response has a mismatched ${key}.`);
-    if (result.status === 'completed') return validateResult(result, input, created.id);
+    if (result.status === 'completed') return validateResult(result, input, id);
+    if (input.mode === 'release') checkExecutionMode(result);
     if (result.status === 'failed') fail('Verification run failed without a verdict.');
     if (!['queued', 'running'].includes(result.status)) fail('Verification API returned an unknown run status.');
     if (performance.now() + wait >= deadline) break;
@@ -206,7 +245,13 @@ async function main() {
   if (env.NODE_TLS_REJECT_UNAUTHORIZED === '0') fail('TLS certificate verification must not be disabled.');
   const input = validateInputs();
   const childEnv = secureCliEnv();
-  const result = cliAvailable(childEnv) ? runCli(input, childEnv) : await runRest(input);
+  const result = cliAvailable(childEnv) ? await runCli(input, childEnv) : await runRest(input);
+  if (input.mode === 'contract') {
+    appendFileSync(required('GITHUB_OUTPUT'), `id=${result.id}\n`, 'utf8');
+    console.log('Guarani Verify: connection contract passed. No release verdict was issued.');
+    return;
+  }
+  requireAnalysis(result);
   annotate(result);
   appendFileSync(required('GITHUB_OUTPUT'), `id=${result.id}\nverdict=${result.verdict}\nfindings_count=${result.findings.length}\n`, 'utf8');
   console.log(`Guarani Verify: ${result.verdict}; findings: ${result.findings.length}`);

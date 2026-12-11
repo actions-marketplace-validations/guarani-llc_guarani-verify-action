@@ -10,7 +10,7 @@ Guarani Verify applies versioned policy rules to verification findings and retur
 ## Official interfaces and status
 
 - [Guarani AI website](https://guarani-llc.com/en/) and [documentation](https://guarani-llc.com/en/docs)
-- [Guarani Verify on GitHub Marketplace, v1.0.2](https://github.com/marketplace/actions/guarani-verify-ai-security-pr-review)
+- [Guarani Verify on GitHub Marketplace](https://github.com/marketplace/actions/guarani-verify-ai-security-pr-review)
 - [OpenSSF Best Practices Passing](https://www.bestpractices.dev/en/projects/16112)
 - [npm CLI: @guarani-ai/cli](https://www.npmjs.com/package/@guarani-ai/cli)
 - [npm SDK: @guarani-ai/sdk](https://www.npmjs.com/package/@guarani-ai/sdk)
@@ -18,50 +18,53 @@ Guarani Verify applies versioned policy rules to verification findings and retur
 - [OpenAPI 3.1 specification](https://guarani-llc.com/openapi.json)
 - [System status](https://status.guarani-llc.com) and [status JSON](https://status.guarani-llc.com/status.json)
 
-The production contract workflow uses the organization's provisioned CI token
-against the public API. Its deterministic `CLEARED` fixture verifies client
-integration only. The result explicitly includes
-`execution_mode: ci_contract_fixture` and `analysis_performed: false`; it is
-not a code analysis or security approval.
+The organization's CI token exercises a transport fixture on the public API. Its wire response includes `execution_mode: ci_contract_fixture` and `analysis_performed: false`. Use a provisioned analysis tenant for release decisions.
 
 ## GitHub Action
 
-Install [Guarani Verify Action v1.0.2 from GitHub Marketplace](https://github.com/marketplace/actions/guarani-verify-ai-security-pr-review).
+Version 1.0.3 introduces the release evidence check. The example uses the version tag. For a protected release workflow, pin the full reviewed commit SHA for that version.
 
-Create `guarani.yml` at the repository root and store your workspace token in the `GUARANI_TOKEN` repository secret. For example:
+Store the provisioned token as the `GUARANI_TOKEN` repository secret and define the selected profile in `guarani.yml`.
 
 ```yaml
-name: guarani
+name: Guarani release verification
 on: pull_request
 
 permissions:
   contents: read
-  checks: write
-  pull-requests: write
 
 jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: guarani-llc/guarani-verify-action@v1.0.2
+      - uses: guarani-llc/guarani-verify-action@v1.0.3
         with:
           token: ${{ secrets.GUARANI_TOKEN }}
           profile: pull-request
 ```
 
-The action uses an installed `guarani` CLI when available and otherwise calls the REST API. `CLEARED` exits 0 and `HOLD` exits 1. Missing credentials, service errors, invalid results, failed runs and timeouts fail the step without reporting a verdict. Findings returned by the service are emitted as GitHub Actions annotations.
+The action uses an installed `guarani` CLI when available and otherwise calls REST. In the default `release` mode, the completed result must explicitly contain the JSON boolean `analysis_performed: true`. A fixture, simulation or dry-run execution mode prevents release approval, even when the flag is true. Older CLI projections may omit the flag or execution mode. In that case the action retrieves the same run from the configured API to recover evidence. If the stored run also lacks proof, the step fails and leaves the release outputs empty.
+
+| Mode | Completed result | Step | Outputs |
+| --- | --- | --- | --- |
+| `release` | Confirmed analysis, `CLEARED` | Pass | `id`, `verdict=CLEARED`, `findings_count` |
+| `release` | Confirmed analysis, `HOLD` | Fail | `id`, `verdict=HOLD`, `findings_count` |
+| `release` | Fixture or unconfirmed analysis | Fail | Empty |
+| `contract` | Valid completed API response | Pass | `id` only |
+
+Configure `mode: contract` explicitly for a connectivity check with its own CI job name. Use the default release mode for branch protection or a deployment gate. Contract mode emits no findings or release verdict. An unavailable service, invalid result or authentication failure fails either mode.
 
 | Input | Required | Default | Description |
 | --- | --- | --- | --- |
 | `token` | Yes | | Workspace access token (`GUARANI_TOKEN`). |
+| `mode` | No | `release` | `release` enforces verified analysis. `contract` tests the integration. |
 | `profile` | No | `pull-request` | Profile defined in `guarani.yml`. |
 | `repo` | No | `${{ github.repository }}` | Repository in `owner/name` format. |
 | `ref` | No | `${{ github.ref }}` | Git ref to verify. |
 | `report` | No | `github` | Accepted for compatibility; external reports are not published. |
 | `api_url` | No | `https://api.guarani-llc.com/v1` | REST API base URL. |
 
-Outputs are `id`, `verdict` and `findings_count` after a completed verification. The token is sent to the configured API URL. HTTPS is required except for a local reference server.
+Confirmed analysis findings are emitted as GitHub Actions annotations in release mode. The token is sent to the configured API URL. HTTPS is required except for a local reference server.
 
 REST requests require TLS 1.2 or later, OpenSSL security level 2 and valid server certificates. The action refuses to run with `NODE_TLS_REJECT_UNAUTHORIZED=0`. Both CLI invocations receive these TLS defaults through `NODE_OPTIONS` and certificate verification is enabled. Install only a trusted Node.js CLI that uses the standard TLS defaults; an external executable can override its own environment or connection options. Local HTTP is available only when explicitly selecting a loopback API URL for testing.
 
@@ -69,32 +72,13 @@ Run the tests with `node --test`. The HTTPS tests use the `openssl` command to c
 
 ## CLI example from the documentation
 
-The following is the documented CLI workflow. It requires Node.js 20 or later, the published Private Beta CLI package and a provisioned workspace token.
+To inspect the raw response from the published CLI with a provisioned workspace token, run:
 
-```yaml
-name: guarani
-on: pull_request
-
-permissions:
-  contents: read
-  checks: write
-  pull-requests: write
-
-jobs:
-  verify:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-      - run: npm i -g @guarani-ai/cli@0.1.0-beta.1
-      - run: guarani verify --profile pull-request --report github
-        env:
-          GUARANI_TOKEN: ${{ secrets.GUARANI_TOKEN }}
+```sh
+guarani verify --repo acme/core-api --ref HEAD --profile pull-request --json
 ```
 
-See the [official documentation](https://guarani-llc.com/en/docs#github-actions) and your workspace's available implementation.
+The published beta CLI sets its exit status from the wire verdict. Use the action's release mode for a required check. Its evidence check also covers responses from the CLI.
 
 Example configuration from the [documentation](https://guarani-llc.com/en/docs#configuration):
 
